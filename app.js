@@ -33,13 +33,15 @@ function formDialog(title, fields) {
 }
 function saveFile(name, blob) {
   return (async function () {
-    try {
-      var file = new File([blob], name, { type: blob.type });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        try { await navigator.share({ files: [file], title: name }); return 'shared'; } catch (e) { if (e && e.name === 'AbortError') return 'cancelled'; }
-      }
-    } catch (e) { /* fall through to download */ }
-    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    if (S.meta.exportMode === 'share') {
+      try {
+        var file = new File([blob], name, { type: blob.type });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          try { await navigator.share({ files: [file], title: name }); return 'shared'; } catch (e) { if (e && e.name === 'AbortError') return 'cancelled'; }
+        }
+      } catch (e) { /* fall back to a plain download */ }
+    }
+    var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' })); a.download = name; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000); return 'downloaded';
   })();
 }
@@ -81,6 +83,16 @@ async function load() {
 async function seed() {
   if (S.topics.length) return; var ops = [];
   RATINGS.forEach(function (r) { window.AREAS[r].items.forEach(function (it, i) { ops.push({ s: 'topics', v: { id: 'b-' + r + '-' + i, rating: r, name: it.name, far: it.far, builtin: true, hidden: false, order: i } }); }); });
+  await batch(ops); await load();
+}
+async function migrate() {
+  if ((S.meta.schema || 0) >= 2) return;
+  var ops = [];
+  S.lessons.forEach(function (l) {
+    if (l.type === 'Endorsement' && !(l.areas && l.areas.length)) ops.push({ s: 'lessons', del: l.id });
+    else if ('endorsements' in l) { var n = Object.assign({}, l); delete n.endorsements; ops.push({ s: 'lessons', v: n }); }
+  });
+  ops.push({ s: 'meta', v: Object.assign({}, S.meta, { schema: 2 }) });
   await batch(ops); await load();
 }
 async function commit(ops) { try { await batch(ops); await load(); return true; } catch (e) { await note('Could not save: ' + (e && e.message ? e.message : e) + '\nNothing was changed. If this keeps happening, export a backup and reopen the app.'); return false; } }
@@ -152,10 +164,10 @@ function vStudent(id) {
   var all = (showAll ? recs : rel).slice().sort(function (a, b) { return a.givenDate < b.givenDate ? 1 : -1; });
   h += '<div class="card"><h2>Endorsements given</h2>' + (all.length ? '<div class="list">' + all.map(function (r) {
     return '<a class="item" href="#/r/' + r.id + '"><div class="grow"><div class="name">' + esc(defOf(r).name) + '</div><div class="sub">' + esc(farTag(defOf(r).far)) + ' \u00b7 ' + L.show(r.givenDate) + '</div></div><div class="row wrap" style="justify-content:flex-end">' + recBadges(r) + '</div></a>';
-  }).join('') + '</div>' : '<div class="sub13">None yet.</div>') + (hiddenN ? '<button class="link" data-act="toggleOther" data-id="' + id + '">' + (showAll ? 'Hide records from other ratings' : 'Show ' + hiddenN + ' from other ratings') + '</button>' : '') + '</div>';
-  h += '<div class="card"><h2>Lessons</h2>' + (les.length ? '<div class="list">' + les.map(function (l) {
+  }).join('') + '</div>' : '<div class="sub13">None yet.</div>') + (hiddenN ? '<button class="link" data-act="toggleOther" data-id="' + id + '">' + (showAll ? 'Hide records from other ratings' : 'Show ' + hiddenN + ' from other ratings') + '</button>' : '') + (recs.length ? '<button class="ghost" data-act="csvEnd" data-id="' + id + '">Export endorsements CSV</button>' : '') + '</div>';
+  h += '<div class="card"><h2>Lesson log</h2>' + (les.length ? '<div class="list">' + les.map(function (l) {
     return '<div class="item" style="align-items:flex-start"><div class="grow"><div class="name">' + L.show(l.date) + ' \u00b7 ' + esc(l.type) + (fmtHr(l) ? ' \u00b7 ' + fmtHr(l) : '') + '</div><div class="sub13">' + esc(L.lessonContent(l)) + '</div>' + (l.notes ? '<div class="sub pre">' + esc(l.notes) + '</div>' : '') + '</div><button class="link red" data-act="delLesson" data-id="' + l.id + '">Delete</button></div>';
-  }).join('') + '</div>' : '<div class="sub13">No lessons logged.</div>') + '<button class="btn block" data-act="csv" data-id="' + id + '">Export CSV</button></div>';
+  }).join('') + '</div>' : '<div class="sub13">No lessons logged.</div>') + '<button class="btn block" data-act="csv" data-id="' + id + '">Export lesson log CSV</button></div>';
   h += '<div class="card"><h2>Student details</h2><div class="sub13">' + (s.contact ? esc(s.contact) : 'No contact info') + '</div>' + (s.notes ? '<div class="sub13 pre">' + esc(s.notes) + '</div>' : '') + '<button class="ghost" data-act="editStudent" data-id="' + id + '">Edit student</button><label>Rating sought<select data-change="rating" data-id="' + id + '">' + RATINGS.map(function (r) { return '<option' + (r === s.rating ? ' selected' : '') + '>' + r + '</option>'; }).join('') + '</select></label><button class="link red" data-act="delStudent" data-id="' + id + '">Delete student</button></div>';
   return h;
 }
@@ -191,7 +203,6 @@ function vLog(id) {
   }).join('') + '<button class="chip add" data-act="newTopic" data-rating="' + esc(s.rating) + '">+ Add topic</button>' + dn.map(function (x) {
     return '<div class="chip done">' + esc(x.name) + '<small>Done \u00b7 ' + L.show(dmap[x.id].date) + '</small></div>';
   }).join('') + '</div><a class="link" href="#/topics/' + encodeURIComponent(s.rating) + '">Edit topics</a></div>';
-  h += '<h2>Endorsements</h2><div class="card">' + picker(s, d.ends, recs) + '</div>';
   h += '<label class="card">Notes (optional)<textarea data-in="notes">' + esc(d.notes) + '</textarea></label>';
   h += '<button class="btn block" data-act="saveLesson" data-id="' + id + '">Save lesson</button>';
   return h;
@@ -235,6 +246,7 @@ async function vBackup() {
   return topBar('#/', 'Backup and data') + '<div class="card"><h2>Backup</h2><div class="sub13">Last backup: ' + (S.meta.lastBackup ? L.show(S.meta.lastBackup) : 'never') + '</div><div class="sub13">The backup file contains all students, lessons, endorsements and photos. In the share sheet choose Save to Files, then iCloud Drive.</div><button class="btn block" data-act="exportBackup">Export backup</button></div>' +
     '<div class="card"><h2>Import lessons from CSV</h2><div class="sub13">Add many lessons at once from a spreadsheet in a fixed format.</div><a class="ghost" href="#/import">Open import</a></div>' +
     '<div class="card"><h2>Restore</h2><div class="sub13">Restoring replaces everything on this device with the contents of the backup file.</div><button class="ghost" data-act="pick" data-target="imp">Choose backup file</button><input id="imp" type="file" hidden data-change="importFile"></div>' +
+    '<div class="card"><h2>Exporting files</h2><label>Export action<select data-change="exportMode"><option value="download"' + (S.meta.exportMode === 'share' ? '' : ' selected') + '>Download the file</option><option value="share"' + (S.meta.exportMode === 'share' ? ' selected' : '') + '>Open the share sheet</option></select></label><div class="sub13">Download saves the file like any Safari download (look in the Files app under Downloads, or the folder chosen in Settings > Safari > Downloads). The share sheet lets you pick Save to Files or another app.</div></div>' +
     '<div class="card"><h2>This device</h2><div class="sub13">' + S.students.length + ' students, ' + S.lessons.length + ' lessons, ' + S.records.length + ' endorsement records, ' + np + ' photos</div><div class="sub13">Persistent storage: ' + (persisted === null ? 'unknown' : persisted ? 'granted' : 'not granted') + (est ? ' \u00b7 using ' + (est.usage / 1048576).toFixed(1) + ' MB' : '') + '</div><div class="sub13">Open the app from the Home Screen icon only. Safari and the Home Screen app keep separate data.</div></div>';
 }
 var notFound = function () { return topBar('#/') + '<div class="card">Not found.</div>'; };
@@ -249,26 +261,23 @@ async function saveLesson(id) {
   var s = byId(S.students, id), d = draft(id), hrs = String(d.hours).trim() === '' ? 0 : parseFloat(String(d.hours).replace(',', '.'));
   if (!L.isDate(d.date)) return toast('Enter a valid date');
   if (isNaN(hrs) || hrs < 0 || hrs > 24) return toast('Enter hours like 1.2');
+  if (!d.areas.length) return toast('Select at least one area of operation');
   hrs = Math.round(hrs * 10) / 10;
-  if (!d.areas.length && !d.ends.length) return toast('Select at least one topic or endorsement');
   var before = progress(s), lid = uid(), tops = topicsFor(s.rating);
   var areas = d.areas.map(function (tid) { var t = byId(tops, tid); return { id: t.id, name: t.name, far: t.far }; });
-  var recs = d.ends.map(function (eid) { return mkRecord(id, CATBY[eid], d.date, lid); });
-  var lesson = { id: lid, studentId: id, date: d.date, type: d.type, durationHr: hrs, areas: areas, endorsements: recs.map(function (r) { return { id: r.id, endorsementId: r.endorsementId, name: r.name, far: r.far }; }), notes: d.notes.trim(), createdAt: Date.now() };
+  var lesson = { id: lid, studentId: id, date: d.date, type: d.type, durationHr: hrs, areas: areas, notes: d.notes.trim(), createdAt: Date.now() };
   var s2 = Object.assign({}, s, { areaDone: Object.assign({}, s.areaDone) }); areas.forEach(function (a) { s2.areaDone[a.id] = { date: d.date, lessonId: lid }; });
-  var ops = [{ s: 'lessons', v: lesson }, { s: 'students', v: s2 }].concat(recs.map(function (r) { return { s: 'records', v: r }; }));
-  if (!(await commit(ops))) return;
+  if (!(await commit([{ s: 'lessons', v: lesson }, { s: 'students', v: s2 }]))) return;
   delete drafts['l' + id];
   location.hash = '#/s/' + id; toast('Lesson saved');
   var after = progress(byId(S.students, id)); if (after.total && after.done === after.total && before.done < before.total) await note('All ' + after.total + ' areas of operation are now logged for ' + s.name + '. Review the remaining endorsements.');
 }
 async function saveEndorse(id) {
-  var s = byId(S.students, id), d = draft(id, 'e');
+  var d = draft(id, 'e');
   if (!L.isDate(d.date)) return toast('Enter a valid date'); if (!d.ends.length) return toast('Select at least one endorsement');
-  var lid = uid(), recs = d.ends.map(function (eid) { return mkRecord(id, CATBY[eid], d.date, lid); });
-  var lesson = { id: lid, studentId: id, date: d.date, type: 'Endorsement', durationHr: 0, areas: [], endorsements: recs.map(function (r) { return { id: r.id, endorsementId: r.endorsementId, name: r.name, far: r.far }; }), notes: '', createdAt: Date.now() };
-  if (!(await commit([{ s: 'lessons', v: lesson }].concat(recs.map(function (r) { return { s: 'records', v: r }; }))))) return;
-  delete drafts['e' + id]; location.hash = '#/s/' + id; toast('Saved');
+  var recs = d.ends.map(function (eid) { return mkRecord(id, CATBY[eid], d.date, null); });
+  if (!(await commit(recs.map(function (r) { return { s: 'records', v: r }; })))) return;
+  delete drafts['e' + id]; location.hash = '#/s/' + id; toast('Endorsement saved');
 }
 async function exportBackup() {
   var photos = await getAll('photos'), out = { app: 'cfi-log', version: 1, exportedAt: new Date().toISOString(), students: S.students, lessons: S.lessons, records: S.records, topics: S.topics, photos: [] };
@@ -285,14 +294,19 @@ async function importBackup(file) {
   o.records.forEach(function (v) { ops.push({ s: 'records', v: v }); }); o.topics.forEach(function (v) { ops.push({ s: 'topics', v: v }); });
   (o.photos || []).forEach(function (p) { ops.push({ s: 'photos', v: { id: p.id, recordId: p.recordId, studentId: p.studentId, createdAt: p.createdAt, blob: blobFromDataURL(p.data) } }); });
   ops.push({ s: 'meta', v: { id: 'meta', lastBackup: String(o.exportedAt || today()).slice(0, 10) } });
-  if (await commit(ops)) { toast('Backup restored'); location.hash = '#/'; render(); }
+  if (await commit(ops)) { await migrate(); toast('Backup restored'); location.hash = '#/'; render(); }
 }
 async function exportCsv(id) {
   var s = byId(S.students, id), les = S.lessons.filter(function (l) { return l.studentId === id; });
   if (!les.length) return toast('No lessons to export');
-  var name = 'lesson-log-' + s.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '-' + today() + '.csv';
-  var r = await saveFile(name, new Blob([L.buildCsv(les)], { type: 'text/csv' })); if (r !== 'cancelled') toast('CSV ready');
+  var r = await saveFile('lesson-log-' + slug(s.name) + '-' + today() + '.csv', new Blob([L.buildCsv(les)], { type: 'text/csv' })); if (r !== 'cancelled') toast(r === 'shared' ? 'CSV ready' : 'CSV downloaded');
 }
+async function exportEndCsv(id) {
+  var s = byId(S.students, id), recs = recordsOf(id);
+  if (!recs.length) return toast('No endorsements to export');
+  var r = await saveFile('endorsements-' + slug(s.name) + '-' + today() + '.csv', new Blob([L.buildEndorsementCsv(recs, defOf)], { type: 'text/csv' })); if (r !== 'cancelled') toast(r === 'shared' ? 'CSV ready' : 'CSV downloaded');
+}
+function slug(n) { return n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'student'; }
 async function act(el) {
   var a = el.dataset.act, id = el.dataset.id, sid;
   if (a === 'tChip' || a === 'tEnd') {
@@ -312,6 +326,7 @@ async function act(el) {
   if (a === 'saveLesson') return saveLesson(id);
   if (a === 'saveEndorse') return saveEndorse(id);
   if (a === 'csv') return exportCsv(id);
+  if (a === 'csvEnd') return exportEndCsv(id);
   if (a === 'exportBackup') return exportBackup();
   if (a === 'pick') { var inp = document.getElementById(el.dataset.target); if (inp) inp.click(); return; }
   if (a === 'delStudent') {
@@ -323,7 +338,7 @@ async function act(el) {
     return;
   }
   if (a === 'delLesson') {
-    var l = byId(S.lessons, id); if (!(await ask('Delete this lesson? Areas logged in it become "not yet" again. Endorsement records stay.', 'Delete', true))) return;
+    var l = byId(S.lessons, id); if (!(await ask('Delete this lesson? Areas logged in it become "not yet" again.', 'Delete', true))) return;
     var st = byId(S.students, l.studentId), s2 = Object.assign({}, st, { areaDone: Object.assign({}, st.areaDone) });
     Object.keys(s2.areaDone).forEach(function (k) { if (s2.areaDone[k].lessonId === id) delete s2.areaDone[k]; });
     if (await commit([{ s: 'lessons', del: id }, { s: 'students', v: s2 }])) render(true); return;
@@ -363,12 +378,14 @@ async function changed(el) {
     var f = el.files && el.files[0]; if (!f) return; var r3 = byId(S.records, id), blob = await compress(f);
     try { await batch([{ s: 'photos', v: { id: uid(), recordId: id, studentId: r3.studentId, createdAt: Date.now(), blob: blob } }]); toast('Photo saved'); render(true); } catch (e) { note('Could not save the photo: ' + e.message); } return;
   }
+  if (c === 'exportMode') { S.meta.exportMode = el.value; await batch([{ s: 'meta', v: S.meta }]); toast('Saved'); return; }
   if (c === 'importCsv') { var f3 = el.files && el.files[0]; if (f3) runImport(f3); return; }
   if (c === 'importFile') { var f2 = el.files && el.files[0]; if (f2) importBackup(f2); }
 }
 
 function vImport() {
-  return topBar('#/', 'Import records') + '<div class="card"><h2>CSV format</h2><div class="sub13">One row per lesson. The first row is the header. Save the sheet as CSV (UTF-8).</div><div class="sub13 pre">Student, Rating, Date, Hours, Type, Areas, Endorsements, Notes</div><div class="sub13">Student and Date are required. Date is YYYY-MM-DD. Hours is like 1.2. Type is Ground or Flight. Rating (PPL, Instrument or CPL) is only needed for a student who is not in the app yet. Put several Areas or Endorsements in one cell separated by semicolons, using the exact names or FAR tags from the reference list.</div><button class="ghost" data-act="importTemplate">Download template</button><button class="ghost" data-act="importRef">Download reference list</button></div>' +
+  return topBar('#/', 'Import records') + '<div class="card"><h2>Standard format</h2><div class="sub13">One row per lesson or endorsement. The first row is the header. Save the sheet as CSV (UTF-8).</div><div class="sub13 pre">Student, Rating, Date, Hours, Type, Areas, Endorsements, Notes</div><div class="sub13">Student and Date are required. Date is YYYY-MM-DD. Hours is like 1.2. Type is Ground or Flight. Rating (PPL, Instrument or CPL) is only needed for a student who is not in the app yet. Several Areas or Endorsements go in one cell separated by semicolons. A row with Areas becomes a lesson. Endorsements become separate endorsement records dated that day.</div><button class="ghost" data-act="importTemplate">Download template</button><button class="ghost" data-act="importRef">Download reference list</button></div>' +
+    '<div class="card"><h2>Exported lesson log</h2><div class="sub13">A CSV exported from this app (Date, Training content, Signature) can be imported too. The app asks which student it belongs to.</div></div>' +
     '<div class="card"><h2>Import</h2><div class="sub13">You see a summary before anything is saved. Rows with problems are skipped, and rows already in the app are skipped as duplicates.</div><button class="btn" data-act="pick" data-target="impcsv">Choose CSV file</button><input id="impcsv" type="file" hidden data-change="importCsv"></div>';
 }
 function csvLine(a) { return a.map(L.csvCell).join(','); }
@@ -384,40 +401,59 @@ async function downloadReference() {
   CAT.forEach(function (e) { rows.push(['Endorsement', e.ratings.join(' / '), e.name, farTag(e.far), e.id]); });
   await saveFile('lesson-import-reference.csv', new Blob(['\uFEFF' + rows.map(csvLine).join('\r\n') + '\r\n'], { type: 'text/csv' }));
 }
+function pickStudent(msg) {
+  return new Promise(function (res) {
+    var opts = S.students.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).map(function (st) { return '<option value="' + st.id + '">' + esc(st.name) + ' (' + esc(st.rating) + ')</option>'; }).join('');
+    var d = overlay('<p>' + esc(msg) + '</p><label>Student<select>' + opts + '</select></label><div class="row" style="justify-content:flex-end"><button class="ghost" data-v="0">Cancel</button><button class="btn" data-v="1">Continue</button></div>');
+    d.addEventListener('click', function (e) { var v = e.target.closest('[data-v]'); if (!v) return; var id = d.querySelector('select').value; d.remove(); res(v.dataset.v === '1' ? byId(S.students, id) : null); });
+  });
+}
 async function runImport(file) {
   var text;
   try {
     if (file.arrayBuffer) { var dec = L.decodeText(new Uint8Array(await file.arrayBuffer())); if (dec.kind === 'zip') return note('This is an Excel or Numbers file, not a CSV.\nExcel: File > Save As > CSV UTF-8.\nNumbers: File > Export To > CSV.'); text = dec.text; } else text = await file.text();
   } catch (e) { return note('Could not read that file.'); }
-  var plan = L.planImport(L.parseCsv(text), { students: S.students, topics: S.topics, catalog: CAT });
+  var rows = L.parseCsv(text), ctx = { students: S.students, topics: S.topics, catalog: CAT }, plan = L.planImport(rows, ctx);
+  if (plan.needStudent) {
+    if (!S.students.length) return note('This file has no Student column, so it needs a student to import into. Add the student first, then import the file again.');
+    var chosen = await pickStudent('This file has no Student column (it looks like a log exported from this app). Import its ' + plan.count + ' row(s) into which student?');
+    if (!chosen) return; plan = L.planImport(rows, ctx, { student: chosen });
+  }
   if (plan.fatal) return note(plan.fatal);
-  var byName = {}, keys = {}, seen = {}, good = [], dups = 0;
-  var keyOf = function (date, areas, ends) { return date + '|' + areas.slice().sort().join(',') + '|' + ends.slice().sort().join(','); };
-  S.students.forEach(function (st) { byName[st.name.toLowerCase()] = st; keys[st.id] = {}; });
-  S.lessons.forEach(function (l) { if (keys[l.studentId]) keys[l.studentId][keyOf(l.date, (l.areas || []).map(function (a) { return a.id; }), (l.endorsements || []).map(function (e) { return e.endorsementId; }))] = 1; });
+  var byName = {}, lKeys = {}, rKeys = {}, seenL = {}, seenR = {}, good = [], dups = 0;
+  var areaKey = function (date, ids) { return date + '|' + ids.slice().sort().join(','); };
+  S.students.forEach(function (st) { byName[st.name.toLowerCase()] = st; lKeys[st.id] = {}; rKeys[st.id] = {}; });
+  S.lessons.forEach(function (l) { if (lKeys[l.studentId]) lKeys[l.studentId][areaKey(l.date, (l.areas || []).map(function (a) { return a.id; }))] = 1; });
+  S.records.forEach(function (r) { if (rKeys[r.studentId]) rKeys[r.studentId][r.endorsementId + '|' + r.givenDate] = 1; });
   plan.rows.forEach(function (r) {
-    var k = keyOf(r.date, r.areaIds, r.endIds), st = byName[r.name.toLowerCase()], sk = r.name.toLowerCase() + '|' + k;
-    if ((st && keys[st.id][k]) || seen[sk]) { dups++; return; } seen[sk] = 1; good.push(r);
+    var nk = r.name.toLowerCase(), st = byName[nk], lk = areaKey(r.date, r.areaIds);
+    var newLesson = r.areaIds.length > 0 && !(st && lKeys[st.id][lk]) && !seenL[nk + '|' + lk];
+    var newEnds = r.endIds.filter(function (eid) { var k = eid + '|' + r.date; return !(st && rKeys[st.id][k]) && !seenR[nk + '|' + k]; });
+    if (!newLesson && !newEnds.length) { dups++; return; }
+    if (newLesson) seenL[nk + '|' + lk] = 1; newEnds.forEach(function (eid) { seenR[nk + '|' + eid + '|' + r.date] = 1; });
+    good.push({ r: r, newLesson: newLesson, newEnds: newEnds });
   });
-  var newNames = good.filter(function (r) { return r.isNew; }).map(function (r) { return r.name; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
-  var msg = good.length + ' lesson(s) will be added' + (newNames.length ? ', including ' + newNames.length + ' new student(s): ' + newNames.join(', ') : '') + '.';
+  var nl = good.filter(function (g) { return g.newLesson; }).length, ne = good.reduce(function (n, g) { return n + g.newEnds.length; }, 0);
+  var newNames = good.filter(function (g) { return g.r.isNew; }).map(function (g) { return g.r.name; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
+  var msg = nl + ' lesson(s) and ' + ne + ' endorsement record(s) will be added' + (newNames.length ? ', including ' + newNames.length + ' new student(s): ' + newNames.join(', ') : '') + '.';
   if (dups) msg += '\n' + dups + ' duplicate row(s) skipped.';
   if (plan.errors.length) msg += '\n' + plan.errors.length + ' row(s) have problems and are skipped:\n' + plan.errors.slice(0, 5).map(function (e) { return 'Row ' + e.row + ': ' + e.msg; }).join('\n') + (plan.errors.length > 5 ? '\n\u2026and ' + (plan.errors.length - 5) + ' more' : '');
   if (!good.length) return note(msg + '\nNothing to import.');
   if (!(await ask(msg, 'Import'))) return;
   var studs = {}, ops = [], t0 = Date.now();
   S.students.forEach(function (st) { studs[st.name.toLowerCase()] = Object.assign({}, st, { areaDone: Object.assign({}, st.areaDone) }); });
-  good.forEach(function (r, i) {
-    var k = r.name.toLowerCase(), st = studs[k];
+  good.forEach(function (g, i) {
+    var r = g.r, k = r.name.toLowerCase(), st = studs[k];
     if (!st) st = studs[k] = { id: uid(), name: r.name, rating: r.rating, areaDone: {}, createdAt: t0 + i };
-    var lid = uid(), areas = r.areaIds.map(function (tid) { var t = byId(S.topics, tid); return { id: t.id, name: t.name, far: t.far }; });
-    var recs = r.endIds.map(function (eid) { return mkRecord(st.id, CATBY[eid], r.date, lid); });
-    areas.forEach(function (a) { var c = st.areaDone[a.id]; if (!c || r.date < c.date) st.areaDone[a.id] = { date: r.date, lessonId: lid }; });
-    ops.push({ s: 'lessons', v: { id: lid, studentId: st.id, date: r.date, type: r.type, durationHr: r.hours, areas: areas, endorsements: recs.map(function (x) { return { id: x.id, endorsementId: x.endorsementId, name: x.name, far: x.far }; }), notes: r.notes, createdAt: t0 + i } });
-    recs.forEach(function (x) { ops.push({ s: 'records', v: x }); });
+    if (g.newLesson) {
+      var lid = uid(), areas = r.areaIds.map(function (tid) { var t = byId(S.topics, tid); return { id: t.id, name: t.name, far: t.far }; });
+      areas.forEach(function (a) { var c = st.areaDone[a.id]; if (!c || r.date < c.date) st.areaDone[a.id] = { date: r.date, lessonId: lid }; });
+      ops.push({ s: 'lessons', v: { id: lid, studentId: st.id, date: r.date, type: r.type === 'Flight' ? 'Flight' : 'Ground', durationHr: r.hours, areas: areas, notes: r.notes, createdAt: t0 + i } });
+    }
+    g.newEnds.forEach(function (eid) { ops.push({ s: 'records', v: mkRecord(st.id, CATBY[eid], r.date, null) }); });
   });
   Object.keys(studs).forEach(function (k) { ops.push({ s: 'students', v: studs[k] }); });
-  if (await commit(ops)) { toast(good.length + ' lesson(s) imported'); location.hash = '#/'; render(); }
+  if (await commit(ops)) { toast(nl + ' lesson(s), ' + ne + ' endorsement(s) imported'); location.hash = '#/'; render(); }
 }
 
 /* ---------- routing and events ---------- */
@@ -457,7 +493,7 @@ document.addEventListener('visibilitychange', function () { if (!document.hidden
 (async function init() {
   try {
     if (!window.indexedDB) throw new Error('This browser does not support local storage (IndexedDB).');
-    db = await openDB(); await load(); await seed();
+    db = await openDB(); await load(); await seed(); await migrate();
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* ignore */ }
     await render();
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(function () { /* optional */ });

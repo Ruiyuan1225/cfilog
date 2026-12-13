@@ -130,45 +130,78 @@
   }
   var RATING_ALIAS = { ppl: 'PPL', private: 'PPL', instrument: 'Instrument', ifr: 'Instrument', cpl: 'CPL', commercial: 'CPL' };
   var lc = function (x) { return String(x == null ? '' : x).trim().toLowerCase(); };
-  /* ctx: {students:[{name,rating}], topics:[{id,rating,name,far}], catalog:[{id,name}]}. Returns {fatal} or {rows, errors}. */
-  function planImport(rows, ctx) {
+  function splitTop(s) {
+    var out = [], b = 0, f = '', i, c;
+    for (i = 0; i < s.length; i++) { c = s[i]; if (c === '[') b++; else if (c === ']' && b > 0) b--; if (c === ';' && b === 0) { out.push(f); f = ''; } else f += c; }
+    out.push(f); return out.map(function (t) { return t.trim(); }).filter(Boolean);
+  }
+  function tokenOf(t) { var tm = /\s*\[([^\]]*)\]\s*$/.exec(t); return { name: (tm ? t.slice(0, tm.index) : t).trim(), tag: tm ? tm[1].trim() : '' }; }
+  function splitContent(text) {
+    var a = [], e = [];
+    splitTop(text).forEach(function (t) { var m = /^endorsement:\s*([\s\S]*)$/i.exec(t); if (m) e.push(tokenOf(m[1])); else a.push(tokenOf(t)); });
+    return { areas: a, ends: e };
+  }
+  function farKey(f) { return (Array.isArray(f) ? f : [f]).filter(Boolean).map(function (x) { return String(x).replace(/^14 CFR /, ''); }).join('; '); }
+  function matchEnd(tok, rating, catalog) {
+    var k = lc(tok.name), c = catalog.filter(function (e) { return lc(e.id) === k || lc(e.name) === k; });
+    if (!c.length) return null;
+    var byTag = c.filter(function (e) { return tok.tag && lc(farKey(e.far)) === lc(tok.tag); }); if (byTag.length) c = byTag;
+    c = c.filter(function (e) { return !e.ratings || e.ratings.indexOf(rating) >= 0; });
+    return c.length ? c[0].id : null;
+  }
+  /* ctx: {students:[{name,rating}], topics:[{id,rating,name,far}], catalog:[{id,name,ratings?,far?}]}.
+     opts.student {name,rating} is needed for files without a Student column (this app's own CSV export).
+     Returns {fatal} | {needStudent} | {rows, errors}. */
+  function planImport(rows, ctx, opts) {
+    opts = opts || {};
     if (!rows.length) return { fatal: 'The file is empty.' };
     var head = rows[0].map(lc), col = {};
-    var ALIAS = { student: ['student', 'name', '学生', '姓名'], rating: ['rating', '等级'], date: ['date', '日期'], hours: ['hours', 'hour', 'hr', '时长', '小时'], type: ['type', '类型'], areas: ['areas', 'area', '科目', '训练科目'], endorsements: ['endorsements', 'endorsement', '背书'], notes: ['notes', 'note', '备注'] };
+    var ALIAS = { student: ['student', 'name', '学生', '姓名'], rating: ['rating', '等级'], date: ['date', '日期'], hours: ['hours', 'hour', 'hr', '时长', '小时'], type: ['type', '类型'], areas: ['areas', 'area', '科目', '训练科目'], endorsements: ['endorsements', 'endorsement', '背书'], notes: ['notes', 'note', '备注'], content: ['training content', 'content'] };
     Object.keys(ALIAS).forEach(function (k) { col[k] = -1; ALIAS[k].some(function (a) { var i = head.indexOf(a); if (i >= 0) { col[k] = i; return true; } return false; }); });
-    if (col.student < 0 || col.date < 0) return { fatal: 'The header row must contain at least the columns Student and Date.\nColumns found: ' + (rows[0].map(function (x) { return String(x).trim(); }).filter(Boolean).slice(0, 8).join(' | ') || '(none)') + '\nDownload the template to see the format.' };
-    var known = {}, errors = [], out = [], catByKey = {};
+    var exportMode = col.student < 0 && col.date >= 0 && col.content >= 0;
+    if (exportMode && !(opts.student && opts.student.name)) return { needStudent: true, count: rows.length - 1 };
+    if (!exportMode && (col.student < 0 || col.date < 0)) return { fatal: 'The header row must contain at least the columns Student and Date.\nColumns found: ' + (rows[0].map(function (x) { return String(x).trim(); }).filter(Boolean).slice(0, 8).join(' | ') || '(none)') + '\nDownload the template to see the format.' };
+    var known = {}, errors = [], out = [];
     ctx.students.forEach(function (s) { known[lc(s.name)] = s.rating; });
-    ctx.catalog.forEach(function (e) { catByKey[lc(e.id)] = e.id; catByKey[lc(e.name)] = e.id; });
     var get = function (r, k) { return col[k] >= 0 && r[col[k]] != null ? String(r[col[k]]).trim() : ''; };
-    var split = function (x) { return x.split(';').map(function (t) { return t.trim(); }).filter(Boolean); };
     rows.slice(1).forEach(function (r, idx) {
-      var n = idx + 1, problems = [], name = get(r, 'student'), date = get(r, 'date'), key = lc(name), isNew = false, rating = known[key];
+      var n = idx + 1, problems = [], name = exportMode ? opts.student.name : get(r, 'student'), date = get(r, 'date'), key = lc(name), isNew = false, rating = known[key];
       if (!name) problems.push('Student is empty');
       if (!L_isDate(date)) problems.push('Date must be YYYY-MM-DD');
       if (name && !rating) {
-        var rr = RATING_ALIAS[lc(get(r, 'rating'))];
+        var rr = RATING_ALIAS[lc(exportMode ? opts.student.rating : get(r, 'rating'))];
         if (!rr) problems.push('New student "' + name + '" needs Rating (PPL, Instrument or CPL)'); else { rating = rr; isNew = true; }
       }
       var hoursText = get(r, 'hours').replace(',', '.'), hours = 0;
       if (hoursText) { hours = parseFloat(hoursText); if (isNaN(hours) || hours < 0 || hours > 24) problems.push('Hours must be a number like 1.2'); else hours = Math.round(hours * 10) / 10; }
       var tl = lc(get(r, 'type')), type = tl === 'flight' ? 'Flight' : (tl === '' || tl === 'ground') ? 'Ground' : null;
       if (!type) problems.push('Type must be Ground or Flight');
+      var at, et;
+      if (exportMode) { var sc = splitContent(get(r, 'content')); at = sc.areas; et = sc.ends; if (!sc.areas.length && sc.ends.length) type = 'Endorsement'; }
+      else { at = splitTop(get(r, 'areas')).map(tokenOf); et = splitTop(get(r, 'endorsements')).map(tokenOf); }
       var areaIds = [], endIds = [];
-      if (rating) split(get(r, 'areas')).forEach(function (t) {
-        var m = ctx.topics.filter(function (x) { return x.rating === rating && (lc(x.name) === lc(t) || lc(x.far) === lc(t)); })[0];
-        if (m) { if (areaIds.indexOf(m.id) < 0) areaIds.push(m.id); } else problems.push('Unknown area "' + t + '" for ' + rating);
+      if (rating) at.forEach(function (t) {
+        var m = ctx.topics.filter(function (x) { return x.rating === rating && (lc(x.name) === lc(t.name) || (t.tag && lc(x.far) === lc(t.tag)) || lc(x.far) === lc(t.name)); })[0];
+        if (m) { if (areaIds.indexOf(m.id) < 0) areaIds.push(m.id); } else problems.push('Unknown area "' + t.name + '" for ' + rating);
       });
-      split(get(r, 'endorsements')).forEach(function (t) { var id = catByKey[lc(t)]; if (id) { if (endIds.indexOf(id) < 0) endIds.push(id); } else problems.push('Unknown endorsement "' + t + '"'); });
+      et.forEach(function (t) { var id = matchEnd(t, rating, ctx.catalog); if (id) { if (endIds.indexOf(id) < 0) endIds.push(id); } else problems.push('Unknown endorsement "' + t.name + '"'); });
       if (!areaIds.length && !endIds.length && !problems.length) problems.push('Nothing to record: no Areas and no Endorsements');
       if (problems.length) { errors.push({ row: n, msg: problems.join('; ') }); return; }
       if (isNew) known[key] = rating;
       out.push({ row: n, name: name, rating: rating, isNew: isNew, date: date, hours: hours, type: type, areaIds: areaIds, endIds: endIds, notes: get(r, 'notes') });
     });
-    return { rows: out, errors: errors };
+    return { rows: out, errors: errors, exportMode: exportMode };
+  }
+  function buildEndorsementCsv(records, defOf) {
+    var rows = [['Date', 'Endorsement', 'FAR', 'Valid through', 'Result', 'Signature']];
+    records.slice().sort(function (a, b) { return a.givenDate < b.givenDate ? -1 : a.givenDate > b.givenDate ? 1 : (a.createdAt || 0) - (b.createdAt || 0); }).forEach(function (r) {
+      var d = defOf(r) || {}, exp = d.validity ? expiryDate(d.validity, r) : null, res = r.result && r.result.outcome ? (r.result.outcome === 'passed' ? 'Passed' : 'Failed') + (r.result.score ? ' ' + r.result.score : '') + (r.result.date ? ' (' + r.result.date + ')' : '') : '';
+      rows.push([r.givenDate, d.name || r.name, tag(d.far || r.far), exp || '', res, '']);
+    });
+    return '\uFEFF' + rows.map(function (x) { return x.map(csvCell).join(','); }).join('\r\n') + '\r\n';
   }
   var api = { MONTHS: MONTHS, parse: parse, daysBetween: daysBetween, addDays: addDays, addMonths: addMonths, addYears: addYears, todayStr: todayStr,
     isDate: isDate, show: show, expiryDate: expiryDate, status: status, label: label, seriesOf: seriesOf, latestBySeries: latestBySeries,
-    alertsFor: alertsFor, parseCsv: parseCsv, detectDelimiter: detectDelimiter, decodeText: decodeText, planImport: planImport, csvCell: csvCell, lessonContent: lessonContent, buildCsv: buildCsv };
+    alertsFor: alertsFor, parseCsv: parseCsv, detectDelimiter: detectDelimiter, decodeText: decodeText, planImport: planImport, buildEndorsementCsv: buildEndorsementCsv, csvCell: csvCell, lessonContent: lessonContent, buildCsv: buildCsv };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Lib = api;
 })(typeof window !== 'undefined' ? window : globalThis);
