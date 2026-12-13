@@ -234,7 +234,7 @@ async function vBackup() {
   var np = 0; try { np = (await getAll('photos')).length; } catch (e) { /* ignore */ }
   return topBar('#/', 'Backup and data') + '<div class="card"><h2>Backup</h2><div class="sub13">Last backup: ' + (S.meta.lastBackup ? L.show(S.meta.lastBackup) : 'never') + '</div><div class="sub13">The backup file contains all students, lessons, endorsements and photos. In the share sheet choose Save to Files, then iCloud Drive.</div><button class="btn block" data-act="exportBackup">Export backup</button></div>' +
     '<div class="card"><h2>Import lessons from CSV</h2><div class="sub13">Add many lessons at once from a spreadsheet in a fixed format.</div><a class="ghost" href="#/import">Open import</a></div>' +
-    '<div class="card"><h2>Restore</h2><div class="sub13">Restoring replaces everything on this device with the contents of the backup file.</div><button class="ghost" data-act="pick" data-target="imp">Choose backup file</button><input id="imp" type="file" accept="application/json,.json" hidden data-change="importFile"></div>' +
+    '<div class="card"><h2>Restore</h2><div class="sub13">Restoring replaces everything on this device with the contents of the backup file.</div><button class="ghost" data-act="pick" data-target="imp">Choose backup file</button><input id="imp" type="file" hidden data-change="importFile"></div>' +
     '<div class="card"><h2>This device</h2><div class="sub13">' + S.students.length + ' students, ' + S.lessons.length + ' lessons, ' + S.records.length + ' endorsement records, ' + np + ' photos</div><div class="sub13">Persistent storage: ' + (persisted === null ? 'unknown' : persisted ? 'granted' : 'not granted') + (est ? ' \u00b7 using ' + (est.usage / 1048576).toFixed(1) + ' MB' : '') + '</div><div class="sub13">Open the app from the Home Screen icon only. Safari and the Home Screen app keep separate data.</div></div>';
 }
 var notFound = function () { return topBar('#/') + '<div class="card">Not found.</div>'; };
@@ -277,7 +277,7 @@ async function exportBackup() {
   if (res !== 'cancelled') { S.meta.lastBackup = today(); await batch([{ s: 'meta', v: S.meta }]); toast(res === 'shared' ? 'Backup shared' : 'Backup downloaded'); render(true); }
 }
 async function importBackup(file) {
-  var o; try { o = JSON.parse(await file.text()); } catch (e) { return note('That file is not a valid backup.'); }
+  var o; try { o = JSON.parse((await file.text()).replace(/^\uFEFF/, '').trim()); } catch (e) { return note('That file could not be read as a backup. Pick the .json file made by Export backup in this app.'); }
   if (!o || o.app !== 'cfi-log' || !Array.isArray(o.students) || !Array.isArray(o.lessons) || !Array.isArray(o.records) || !Array.isArray(o.topics)) return note('That file is not a backup from this app.');
   if (!(await ask('Replace everything on this device with this backup?\n' + o.students.length + ' students, ' + o.lessons.length + ' lessons, ' + o.records.length + ' endorsement records, ' + (o.photos || []).length + ' photos.', 'Replace', true))) return;
   var ops = ['students', 'lessons', 'records', 'photos', 'topics', 'meta'].map(function (s) { return { s: s, clear: true }; });
@@ -369,7 +369,7 @@ async function changed(el) {
 
 function vImport() {
   return topBar('#/', 'Import records') + '<div class="card"><h2>CSV format</h2><div class="sub13">One row per lesson. The first row is the header. Save the sheet as CSV (UTF-8).</div><div class="sub13 pre">Student, Rating, Date, Hours, Type, Areas, Endorsements, Notes</div><div class="sub13">Student and Date are required. Date is YYYY-MM-DD. Hours is like 1.2. Type is Ground or Flight. Rating (PPL, Instrument or CPL) is only needed for a student who is not in the app yet. Put several Areas or Endorsements in one cell separated by semicolons, using the exact names or FAR tags from the reference list.</div><button class="ghost" data-act="importTemplate">Download template</button><button class="ghost" data-act="importRef">Download reference list</button></div>' +
-    '<div class="card"><h2>Import</h2><div class="sub13">You see a summary before anything is saved. Rows with problems are skipped, and rows already in the app are skipped as duplicates.</div><button class="btn" data-act="pick" data-target="impcsv">Choose CSV file</button><input id="impcsv" type="file" accept=".csv,text/csv" hidden data-change="importCsv"></div>';
+    '<div class="card"><h2>Import</h2><div class="sub13">You see a summary before anything is saved. Rows with problems are skipped, and rows already in the app are skipped as duplicates.</div><button class="btn" data-act="pick" data-target="impcsv">Choose CSV file</button><input id="impcsv" type="file" hidden data-change="importCsv"></div>';
 }
 function csvLine(a) { return a.map(L.csvCell).join(','); }
 async function downloadTemplate() {
