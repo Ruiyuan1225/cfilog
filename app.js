@@ -385,7 +385,10 @@ async function downloadReference() {
   await saveFile('lesson-import-reference.csv', new Blob(['\uFEFF' + rows.map(csvLine).join('\r\n') + '\r\n'], { type: 'text/csv' }));
 }
 async function runImport(file) {
-  var text; try { text = await file.text(); } catch (e) { return note('Could not read that file.'); }
+  var text;
+  try {
+    if (file.arrayBuffer) { var dec = L.decodeText(new Uint8Array(await file.arrayBuffer())); if (dec.kind === 'zip') return note('This is an Excel or Numbers file, not a CSV.\nExcel: File > Save As > CSV UTF-8.\nNumbers: File > Export To > CSV.'); text = dec.text; } else text = await file.text();
+  } catch (e) { return note('Could not read that file.'); }
   var plan = L.planImport(L.parseCsv(text), { students: S.students, topics: S.topics, catalog: CAT });
   if (plan.fatal) return note(plan.fatal);
   var byName = {}, keys = {}, seen = {}, good = [], dups = 0;

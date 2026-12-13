@@ -95,14 +95,33 @@
 
   var L_isDate = isDate;
   /* ---- CSV import ---- */
-  function parseCsv(text) {
+  function detectDelimiter(text) {
     if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    var counts = { ',': 0, ';': 0, '\t': 0 }, q = false, i, c;
+    for (i = 0; i < text.length; i++) {
+      c = text[i];
+      if (c === '"') q = !q; else if (!q && (c === '\n' || c === '\r')) { if (counts[',']+counts[';']+counts['\t']) break; }
+      else if (!q && counts[c] !== undefined) counts[c]++;
+    }
+    return counts[';'] > counts[','] && counts[';'] >= counts['\t'] ? ';' : counts['\t'] > counts[','] ? '\t' : ',';
+  }
+  function decodeText(b) {
+    if (b.length > 1 && b[0] === 0x50 && b[1] === 0x4B) return { kind: 'zip', text: '' };
+    if (b.length > 1 && b[0] === 0xFF && b[1] === 0xFE) return { text: new TextDecoder('utf-16le').decode(b.subarray(2)) };
+    if (b.length > 1 && b[0] === 0xFE && b[1] === 0xFF) return { text: new TextDecoder('utf-16be').decode(b.subarray(2)) };
+    try { return { text: new TextDecoder('utf-8', { fatal: true }).decode(b) }; } catch (e) { /* not UTF-8 */ }
+    try { return { text: new TextDecoder('gb18030').decode(b) }; } catch (e) { /* fall through */ }
+    return { text: new TextDecoder('windows-1252').decode(b) };
+  }
+  function parseCsv(text, delim) {
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    delim = delim || detectDelimiter(text);
     var rows = [], row = [], f = '', q = false, i, c;
     for (i = 0; i < text.length; i++) {
       c = text[i];
       if (q) { if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
       else if (c === '"') q = true;
-      else if (c === ',') { row.push(f); f = ''; }
+      else if (c === delim) { row.push(f); f = ''; }
       else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(f); f = ''; rows.push(row); row = []; }
       else f += c;
     }
@@ -115,8 +134,9 @@
   function planImport(rows, ctx) {
     if (!rows.length) return { fatal: 'The file is empty.' };
     var head = rows[0].map(lc), col = {};
-    ['student', 'rating', 'date', 'hours', 'type', 'areas', 'endorsements', 'notes'].forEach(function (k) { col[k] = head.indexOf(k); });
-    if (col.student < 0 || col.date < 0) return { fatal: 'The header row must contain at least the columns Student and Date. Download the template to see the format.' };
+    var ALIAS = { student: ['student', 'name', '学生', '姓名'], rating: ['rating', '等级'], date: ['date', '日期'], hours: ['hours', 'hour', 'hr', '时长', '小时'], type: ['type', '类型'], areas: ['areas', 'area', '科目', '训练科目'], endorsements: ['endorsements', 'endorsement', '背书'], notes: ['notes', 'note', '备注'] };
+    Object.keys(ALIAS).forEach(function (k) { col[k] = -1; ALIAS[k].some(function (a) { var i = head.indexOf(a); if (i >= 0) { col[k] = i; return true; } return false; }); });
+    if (col.student < 0 || col.date < 0) return { fatal: 'The header row must contain at least the columns Student and Date.\nColumns found: ' + (rows[0].map(function (x) { return String(x).trim(); }).filter(Boolean).slice(0, 8).join(' | ') || '(none)') + '\nDownload the template to see the format.' };
     var known = {}, errors = [], out = [], catByKey = {};
     ctx.students.forEach(function (s) { known[lc(s.name)] = s.rating; });
     ctx.catalog.forEach(function (e) { catByKey[lc(e.id)] = e.id; catByKey[lc(e.name)] = e.id; });
@@ -149,6 +169,6 @@
   }
   var api = { MONTHS: MONTHS, parse: parse, daysBetween: daysBetween, addDays: addDays, addMonths: addMonths, addYears: addYears, todayStr: todayStr,
     isDate: isDate, show: show, expiryDate: expiryDate, status: status, label: label, seriesOf: seriesOf, latestBySeries: latestBySeries,
-    alertsFor: alertsFor, parseCsv: parseCsv, planImport: planImport, csvCell: csvCell, lessonContent: lessonContent, buildCsv: buildCsv };
+    alertsFor: alertsFor, parseCsv: parseCsv, detectDelimiter: detectDelimiter, decodeText: decodeText, planImport: planImport, csvCell: csvCell, lessonContent: lessonContent, buildCsv: buildCsv };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Lib = api;
 })(typeof window !== 'undefined' ? window : globalThis);
